@@ -34,7 +34,16 @@ class BluetoothTest {
         var phone = 0                       // 电话那一路连着的手机
         var loaded = library                // 配对表读出来了没有
         var stale = false                   // 断开的手机还留着旧的电话编号，和连着的那台一样
+        var transactions = 0                // 同步 Binder 调用总次数
+        val counts = HashMap<Int, Int>()    // 按调用编号统计的次数
         private val lines = ArrayList<Int>()
+
+        fun resetCounts() {
+            transactions = 0
+            counts.clear()
+        }
+
+        fun count(code: Int) = counts[code] ?: 0
 
         /** 电话连接的编号：和手机编号是两套，从 5 往下，谁先被问到谁先拿。 */
         private fun line(dev: Int): Int {
@@ -46,6 +55,8 @@ class BluetoothTest {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             data.enforceInterface("jp.pioneer.ceam.Blueforce.manage")
             if (code == 136) return true        // 写串口：不等结果的调用
+            transactions++
+            counts[code] = (counts[code] ?: 0) + 1
             val r = reply!!
             fun known(dev: Int) = loaded && settings.containsKey(dev)
             when (code) {
@@ -174,6 +185,7 @@ class BluetoothTest {
     @Before
     fun start() {
         stop()
+        Logs.verbose = false
         Prefs.init(app)
         Prefs[Prefs.AUTO_CONNECT] = 1
         Prefs[Prefs.STAY_CUT] = 0
@@ -1575,5 +1587,137 @@ class BluetoothTest {
         assertEquals(null, result("guard 断开手机：补不上，不认识这一版蓝牙库\nok 早就登记了\n"))
         assertEquals("蓝牙库还没初始化", result("guard 补上了\nno 蓝牙库还没初始化\n"))
         assertTrue(result("guard 补上了\n")!!.startsWith("补登记的程序没有跑起来"))
+    }
+
+    @Test
+    fun skipsLookBinderCallsUnlessVerbose() {
+        stop()
+        Logs.verbose = false
+        val quiet = Daemon()
+        daemon = quiet
+        Bluetooth.start(app)
+        bt = (field("bt").get(null) as Handler).looper
+        settle()
+        assertEquals("关闭调试日志时不查配对表快照", 0, quiet.count(153))
+        assertEquals("只剩 leftover 查一次串口状态", 1, quiet.count(134))
+        assertEquals("只查占用槽位的设备名，不跑 look() 的 1..6 循环", 2, quiet.count(75))
+
+        try {
+            stop()
+            Logs.clear()
+            Logs.verbose = true
+            val loud = Daemon()
+            daemon = loud
+            Bluetooth.start(app)
+            bt = (field("bt").get(null) as Handler).looper
+            settle()
+            assertEquals("开启调试日志时查一次配对表", 1, loud.count(153))
+            assertTrue("开启调试日志时跑完 0..8 串口状态查询", loud.count(134) >= 10)
+            assertTrue("开启调试日志时跑完 1..6 设备名查询", loud.count(75) >= 6)
+            val cursor = LogRing.Cursor(64)
+            Logs.all.read(cursor)
+            val lines = (0 until cursor.count).mapNotNull { cursor.text[it] }
+            assertTrue(lines.any { it.startsWith("蓝牙：苹果串口开关") })
+            assertTrue(lines.any { it.startsWith("蓝牙：串口 0 状态") })
+            assertTrue(lines.any { it.startsWith("蓝牙：手机 4 ") })
+        } finally {
+            Logs.verbose = false
+        }
+    }
+
+    @Test
+    fun startupReusesSingleSlotSnapshotAndCutsTransactions() {
+        stop()
+        settings.clear()
+        settings[14] = 3
+        settings[25] = 3
+        Prefs.lastPhone = "02:00:00:00:00:05"
+        val d = Daemon().apply { phone = 25 }
+        daemon = d
+        Bluetooth.start(app)
+        bt = (field("bt").get(null) as Handler).looper
+        settle()
+
+        assertEquals(1, dials)
+        assertEquals(25, dialed)
+        assertEquals(0x83, settings[25])
+        assertEquals("join -> greet -> dialNow 最多扫一遍 1..35 地址", 35, d.count(74))
+        assertEquals("不跑 look() 的 PAIRED", 0, d.count(153))
+        assertTrue("here() 只查占用槽位的电话编号", d.count(76) <= 2)
+        assertTrue("clearOthers() 只查占用槽位的服务设定", d.count(81) <= 2)
+        // 优化前该流程（look 16 + device 25 + queue/greet/dialNow 3×here 81 + phones 41 + clearOthers 34 + 其余 10）共 207 次同步 Binder 调用
+        val unoptimizedBaseline = 207
+        assertTrue(
+            "启动同步 Binder 调用应至少减少 60%（基线 $unoptimizedBaseline，实际 ${d.transactions}）",
+            d.transactions * 100 <= unoptimizedBaseline * 40,
+        )
+    }
+
+    @Test
+    fun deviceUpAndDownReuseSlotSnapshotAndCutTransactions() {
+        stop()
+        settings.clear()
+        settings[14] = 3
+        settings[25] = 3
+        val d = Daemon()
+        daemon = d
+        Bluetooth.start(app)
+        bt = (field("bt").get(null) as Handler).looper
+        settle()
+
+        d.resetCounts()
+        d.phoneUp(25)
+        assertEquals(1, dials)
+        assertEquals(25, dialed)
+        assertEquals("DEVICE_UP 只扫一遍 1..35 地址", 35, d.count(74))
+        assertTrue("here() 跳过空槽位", d.count(76) <= 2)
+        assertTrue("clearOthers() 跳过空槽位", d.count(81) <= 2)
+        // 优化前该 DEVICE_UP（2×here 54 + phones 41 + clearOthers 34 + 其余 8）共 137 次同步 Binder 调用
+        val unoptimizedDeviceUp = 137
+        assertTrue(
+            "DEVICE_UP 同步 Binder 调用应至少减少 50%（基线 $unoptimizedDeviceUp，实际 ${d.transactions}）",
+            d.transactions * 100 <= unoptimizedDeviceUp * 50,
+        )
+
+        // 拨号等待中手机断开：DEVICE_DOWN 复用单次快照完成 here()、phones() 与 giveBack()
+        d.resetCounts()
+        d.phoneDown(25)
+        assertEquals("DEVICE_DOWN 只扫一遍 1..35 地址", 35, d.count(74))
+        assertEquals("HANDSFREE 在单次 pass 内只查一次", 1, d.count(27))
+        assertEquals(3, settings[25])
+        assertEquals(-1, undo)
+        // 若另一台仍在电话连接上，DEVICE_DOWN 的 here() + phones() 同样复用同一快照
+        d.resetCounts()
+        d.phone = 25
+        d.tell(0xd1, 14, -108, 1, 0, 1)
+        assertEquals(35, d.count(74))
+        assertTrue("DEVICE_DOWN 的 here() 跳过空槽位", d.count(76) <= 2)
+    }
+
+    @Test
+    fun dialNowReadsUpdatedSettingAfterProfileMutations() {
+        // 1. giveBack() 修改了当前手机的 CONNECT_PROFILE：dialNow() 必须读到更新后的设定（0x03），再补上 0x80 才能连上串口
+        settings[5] = 0x83
+        Undo.of(app).note(Undo.PROFILES, 5 shl 8 or 3)
+        daemon!!.phoneUp(5)
+        assertEquals(1, dials)
+        assertEquals(5, dialed)
+        assertEquals(0x83, settings[5])
+        assertEquals(5 shl 8 or 3, undo)
+
+        // 2. clearOthers() 修改了另一台手机的 CONNECT_PROFILE：缓存失效后 dialNow() 重新读取当前手机设定
+        daemon!!.tell(0x1f6, 0, -108, 0)
+        daemon!!.phoneDown(5)
+        settings[4] = 0x83
+        settings[5] = 3
+        daemon!!.resetCounts()
+        daemon!!.phoneUp(5)
+        assertEquals(2, dials)
+        assertEquals(5, dialed)
+        assertEquals(0, settings[4])
+        assertEquals(0x83, settings[5])
+        assertEquals(5 shl 8 or 3, undo)
+        // 4 号被 strip 改写后，5 号的设定在 dialNow() 里被重新读取（初次读 5 + clearOthers 读 4 + strip 读 4 + 重读 5 = 4 次）
+        assertTrue("clearOthers 改写后应重新读取目标手机设定", daemon!!.count(81) >= 4)
     }
 }
