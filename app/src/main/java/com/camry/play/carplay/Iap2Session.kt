@@ -1,5 +1,7 @@
 package com.camry.play.carplay
 
+import java.io.ByteArrayOutputStream
+
 /**
  * iAP2 上车机这一头要做的事：报身份、过鉴权、把热点和投屏入口告诉手机，
  * 之后收曲目和导航。蓝牙上跑一遍；手机连上 Wi-Fi 以后在投屏隧道里从头再跑一遍。
@@ -55,6 +57,9 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         /** 电话的状态（[call]）变了。 */
         fun onCall(s: Iap2Session) {}
 
+        /** 收到通过 iAP2 File Transfer 会话传来的专辑封面数据。 */
+        fun onArtwork(id: Int, data: ByteArray) {}
+
         fun onClosed(reason: String)
         fun log(msg: String)
     }
@@ -72,6 +77,7 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         /** 导航显示部件的编号：报身份时声明，订阅导航时要对上。 */
         private const val ROUTE_DISPLAY = 42
         private const val WPA2 = 2
+        private const val MAX_ARTWORK_BYTES = 1_048_576
         /**
          * 有线时报给手机能取多少电，毫安。报 0 时 Lightning 的手机投屏一两秒后就说没在充电，报 500 一直说在充。
          * 鉴权刚通过、报出去的那一刻偶尔会断一下再自己连上，报 0 也一样：50 欧时报 500 是 34 次里 4 次，报 0 是 21 次里 1 次（2026-12-26 台架）。
@@ -125,6 +131,13 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
     var elapsedMs = 0L; private set
     /** 0 停止、1 播放、2 暂停。 */
     var playback = 0; private set
+    /** 专辑封面文件传输标识（0x5001 group 0 param 26）。 */
+    var artworkId = -1; private set
+
+    // 文件传输接收状态（iAP2 File Transfer Datagram）
+    private var ftId = -1
+    private var ftExpected = 0
+    private var ftBuf: ByteArrayOutputStream? = null
 
     // ---- 电话。手机每个电话各发各的，按它给的编号记着
     /** [NO_CALL]、[RINGING] 或 [IN_CALL]。几个电话同时有时，有一个在响就算响。 */
@@ -204,6 +217,10 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
     override fun onLinkDead(reason: String) = fail(reason)
 
     override fun onData(session: Int, buf: ByteArray, off: Int, len: Int) {
+        if (session == Iap2Link.FILE_TRANSFER) {
+            fileTransfer(buf, off, len)
+            return
+        }
         if (session != Iap2Link.CONTROL) return
         if (msgLen + len > msg.size) {
             if (msgLen + len > 0x20000) return fail("手机发来的消息不成形")
@@ -229,6 +246,75 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
     }
 
     private fun send(b: ByteArray) = link.send(Iap2Link.CONTROL, b, 0, b.size, now)
+
+    private fun sendFtCtrl(id: Int, type: Int) {
+        val b = byteArrayOf(id.toByte(), type.toByte())
+        link.send(Iap2Link.FILE_TRANSFER, b, 0, 2, now)
+    }
+
+    private fun fileTransfer(buf: ByteArray, off: Int, len: Int) {
+        if (len < 2) return
+        val id = buf[off].toInt() and 0xff
+        val type = buf[off + 1].toInt() and 0xff
+        if (type == 0x04) {
+            // SETUP: 8-byte big-endian uint64 file size
+            if (len < 10) {
+                sendFtCtrl(id, 0x02) // CANCEL
+                return
+            }
+            var size = 0L
+            for (i in 0 until 8) {
+                size = (size shl 8) or (buf[off + 2 + i].toLong() and 0xffL)
+            }
+            if (size in 1L..MAX_ARTWORK_BYTES.toLong()) {
+                ftId = id
+                ftExpected = size.toInt()
+                ftBuf = ByteArrayOutputStream(minOf(ftExpected, 65536))
+                sendFtCtrl(id, 0x01) // START
+            } else {
+                ftId = -1
+                ftExpected = 0
+                ftBuf = null
+                sendFtCtrl(id, 0x02) // CANCEL
+            }
+            return
+        }
+        if (type == 0x02) {
+            // CANCEL
+            if (id == ftId) {
+                ftId = -1
+                ftExpected = 0
+                ftBuf = null
+            }
+            return
+        }
+        if ((type and 0x3F) == 0) {
+            // Data datagram: 0x80 FIRST, 0x00 MID, 0x40 LAST, 0xC0 FIRST|LAST
+            val b = ftBuf ?: return
+            if (id != ftId) return
+            val payloadLen = len - 2
+            if (payloadLen > 0) {
+                if (b.size() + payloadLen > MAX_ARTWORK_BYTES) {
+                    ftId = -1
+                    ftExpected = 0
+                    ftBuf = null
+                    sendFtCtrl(id, 0x02) // CANCEL
+                    return
+                }
+                b.write(buf, off + 2, payloadLen)
+            }
+            if ((type and 0x40) != 0) {
+                val bytes = b.toByteArray()
+                ftId = -1
+                ftExpected = 0
+                ftBuf = null
+                sendFtCtrl(id, 0x08) // SUCCESS
+                if (bytes.isNotEmpty()) {
+                    io.onArtwork(id, bytes)
+                }
+            }
+        }
+    }
 
     private fun fail(reason: String) {
         if (closed) return
@@ -334,8 +420,8 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
     }
 
     private fun subscribe() {
-        // 曲目：歌名、时长、专辑、歌手；播放状态、进度
-        send(w.begin(0x5000).group(0).flag(1).flag(4).flag(6).flag(12).end().group(1).flag(0).flag(1).end().finish())
+        // 曲目：歌名、时长、专辑、歌手、专辑封面文件传输 ID；播放状态、进度
+        send(w.begin(0x5000).group(0).flag(1).flag(4).flag(6).flag(12).flag(26).end().group(1).flag(0).flag(1).end().finish())
         // 导航
         send(w.begin(0x5200).u16(0, ROUTE_DISPLAY).flag(1).flag(2).finish())
         // 电话
@@ -380,6 +466,7 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
                     4 -> durationMs = g.u32()
                     6 -> album = g.str()
                     12 -> artist = g.str()
+                    26 -> if (g.size >= 1) artworkId = g.u8()
                 }
             } else if (r.id == 1) {
                 while (g.next()) when (g.id) {

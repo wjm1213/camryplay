@@ -128,6 +128,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         Video.front = true
+        HomeBridge.setPrimaryVisible(true)
         FlowPage.moved()
         Audio.back()
         Wired.power()       // 口子过流后没电的话，这时把电打开
@@ -143,6 +144,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         Video.front = false
+        HomeBridge.setPrimaryVisible(false)
         FlowPage.moved()
         Boot.left(this)
         super.onPause()

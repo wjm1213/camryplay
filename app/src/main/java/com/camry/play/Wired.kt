@@ -507,6 +507,7 @@ internal object Wired {
         override fun onTrack(s: Iap2Session) { if (Cast.live) Cast.onTrack(s) }
         override fun onRoute(s: Iap2Session) { if (Cast.live) Cast.onRoute(s) }
         override fun onCall(s: Iap2Session) { if (Cast.live) Cast.onCall(s) }
+        override fun onArtwork(id: Int, data: ByteArray) { if (Cast.live) Cast.onArtwork(id, data) }
 
         override fun onClosed(reason: String) {
             show("※ 连接断了|$reason")

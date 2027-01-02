@@ -51,5 +51,27 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <!-- 桌面三卡联动：爱趣听媒体控制 + 丰云悦享查询与圆环模式设置 -->
+        <receiver
+            android:name="com.camry.play.HomeWidgetReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.opencamry.carplay.ACTION_MEDIA_CONTROL" />
+                <action android:name="com.opencamry.carplay.ACTION_SET_WIDGET_CONFIG" />
+                <action android:name="com.gtmc.app.fengyunyx.widget.get.login" />
+                <action android:name="com.gtmc.app.fengyunyx.widget.get.message" />
+                <action android:name="com.gtmc.app.fengyunyx.widget.get.score" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 左侧 715×510 地图/看板桥跨进程 Surface 移交服务 -->
+        <service
+            android:name="com.camry.play.CarPlaySurfaceService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.opencamry.carplay.ACTION_SURFACE_BRIDGE" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

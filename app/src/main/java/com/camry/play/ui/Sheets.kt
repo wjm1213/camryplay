@@ -225,9 +225,9 @@ class Projection(ctx: Context, private val onQuick: () -> Unit) : FrameLayout(ct
         addView(v, LayoutParams(MATCH, MATCH))
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) = Video.surface(holder.surface)
+    override fun surfaceCreated(holder: SurfaceHolder) = com.camry.play.HomeBridge.setPrimarySurface(holder.surface)
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-    override fun surfaceDestroyed(holder: SurfaceHolder) = Video.surface(null)
+    override fun surfaceDestroyed(holder: SurfaceHolder) = com.camry.play.HomeBridge.setPrimarySurface(null)
 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
         if (!active) return false

@@ -84,8 +84,8 @@ object Video {
         sets = null
     }
 
-    /** 界面的 Surface 有了，或者没了（null）。在主线程调。 */
-    fun surface(s: Surface?) {
+    /** 界面的 Surface 有了，或者没了（null）。在主线程调；副槽位切换可传入更长等待时间。 */
+    fun surface(s: Surface?, waitMs: Long = STOP_MS) {
         val old: MediaCodec?
         val mine: Int
         val since = SystemClock.uptimeMillis() - failedAt
@@ -101,8 +101,8 @@ object Video {
         if (old != null) {
             val t = Thread({ release(old) }, "video-stop")
             t.start()
-            t.join(STOP_MS)
-            if (t.isAlive) host?.log("解码器 $STOP_MS 毫秒没停下来，不等了")
+            t.join(waitMs)
+            if (t.isAlive) host?.log("解码器 $waitMs 毫秒没停下来，不等了")
         }
         if (s != null) Thread({ keep(s, mine) }, "video").start()
     }

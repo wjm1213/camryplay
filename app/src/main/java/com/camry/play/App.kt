@@ -22,5 +22,6 @@ class App : Application() {
         Bluetooth.start(this)
         SimPage.start()
         WifiMode.start()
+        HomeBridge.start(this)
     }
 }

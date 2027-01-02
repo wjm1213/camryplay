@@ -287,6 +287,8 @@ class Iap2Test {
         override fun onRoute(s: Iap2Session) { routes++ }
         val calls = ArrayList<Int>()
         override fun onCall(s: Iap2Session) { calls.add(s.call) }
+        val artworks = ArrayList<Pair<Int, ByteArray>>()
+        override fun onArtwork(id: Int, data: ByteArray) { artworks.add(id to data) }
         override fun onClosed(reason: String) { closed = reason }
         override fun log(msg: String) { logs.add(msg) }
         override val protocol = 3
@@ -412,7 +414,7 @@ class Iap2Test {
         p.raw.clear()
         assertEquals(
             listOf(
-                "40 40 00 26 50 00 00 14 00 00 00 04 00 01 00 04 00 04 00 04 00 06 00 04 00 0C 00 0C 00 01 00 04 00 00 00 04 00 01",
+                "40 40 00 2A 50 00 00 18 00 00 00 04 00 01 00 04 00 04 00 04 00 06 00 04 00 0C 00 04 00 1A 00 0C 00 01 00 04 00 00 00 04 00 01",
                 "40 40 00 14 52 00 00 06 00 00 00 2A 00 04 00 01 00 04 00 02",
                 "40 40 00 1E 41 54 00 04 00 00 00 04 00 01 00 04 00 02 00 04 00 03 00 04 00 04 00 04 00 0B",
             ),
@@ -781,5 +783,47 @@ class Iap2Test {
         val ghost = Bus(0x10)
         ghost.regs[0x00] = byteArrayOf(0xFF.toByte())
         assertFalse(Mfi(ghost) { }.probe())
+    }
+
+    @Test
+    fun fileTransferReceivesArtworkAndRejectsOversized() {
+        val p = Phone(tunnel = true, test = this)
+        p.s.start(0)
+        val syn = pkt(0xC0, 144, 99, 0, hex("01 04 FF FF 00 00 00 00 00 00 0A 00 02 0C 01 02"))
+        p.s.onBytes(syn, 0, syn.size, 20)
+        p.raw.clear()
+
+        // 0x5001 group 0 param 26 (artworkId = 0x7B)
+        p.say(0x5001, "00 09 00 00 00 05 00 1A 7B")
+        assertEquals(0x7B, p.s.artworkId)
+
+        fun sendFt(payload: ByteArray) {
+            val f = pkt(0x40, ++p.seq, p.ours, Iap2Link.FILE_TRANSFER, payload)
+            p.s.onBytes(f, 0, f.size, ++p.now)
+        }
+        fun ftReplies(): List<String> {
+            val out = p.raw.filter { it.size > 9 && it[7].toInt() == Iap2Link.FILE_TRANSFER }
+                .map { it.copyOfRange(9, it.size - 1).hex() }
+            p.raw.clear()
+            return out
+        }
+
+        // SETUP 6 bytes -> START
+        sendFt(hex("7B 04 00 00 00 00 00 00 00 06"))
+        assertEquals(listOf("7B 01"), ftReplies())
+        // FIRST (0x80) 3 bytes
+        sendFt(hex("7B 80 FF D8 FF"))
+        assertTrue(ftReplies().isEmpty())
+        // LAST (0x40) 3 bytes -> SUCCESS + callback
+        sendFt(hex("7B 40 E0 00 10"))
+        assertEquals(listOf("7B 08"), ftReplies())
+        assertEquals(1, p.artworks.size)
+        assertEquals(0x7B, p.artworks[0].first)
+        assertEquals("FF D8 FF E0 00 10", p.artworks[0].second.hex())
+
+        // Oversized SETUP (2 MB) -> CANCEL
+        sendFt(hex("7C 04 00 00 00 00 00 20 00 00"))
+        assertEquals(listOf("7C 02"), ftReplies())
+        assertEquals(1, p.artworks.size)
     }
 }

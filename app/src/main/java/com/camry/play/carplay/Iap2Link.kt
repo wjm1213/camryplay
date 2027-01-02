@@ -28,6 +28,9 @@ class Iap2Link(private val host: Host, private val tunnel: Boolean) {
         /** 控制消息走的会话。 */
         const val CONTROL = 10
 
+        /** 文件传输会话（用于接收 iPhone 推送的 CarPlay 专辑封面）。 */
+        const val FILE_TRANSFER = 12
+
         private const val SYN = 0x80
         private const val ACK = 0x40
         private const val EAK = 0x20

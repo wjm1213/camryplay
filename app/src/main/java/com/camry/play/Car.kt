@@ -132,7 +132,10 @@ object Car : HudFeed.Out {
 
     private val fromCar = object : Pioneer.Events, Pal.Events {
         override fun night(night: Boolean) {
-            main.post { Car.night = night }
+            main.post {
+                Car.night = night
+                HomeBridge.onCarChanged()
+            }
         }
 
         override fun gyro(rate: Float, ms: Int) {
@@ -141,6 +144,7 @@ object Car : HudFeed.Out {
 
         override fun speed(kmh: Int) {
             speed = kmh
+            HomeBridge.onCarChanged()
         }
 
         override fun key(key: Int) {

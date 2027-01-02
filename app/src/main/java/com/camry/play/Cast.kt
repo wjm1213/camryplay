@@ -236,6 +236,19 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         send(key)
     }
 
+    /** 桌面音乐卡片桥接控制指令（不受方向盘切歌开关限制）。 */
+    fun bridgeMediaCmd(cmd: String) {
+        val code = when (cmd) {
+            "next" -> Info.KEY_NEXT
+            "prev" -> Info.KEY_PREVIOUS
+            "play" -> Info.KEY_PLAY
+            "pause", "stop" -> Info.KEY_PLAY_PAUSE
+            else -> return
+        }
+        val sent = air?.mediaKey(code) == true
+        Logs.core("桌面音乐卡片指令 [$cmd] -> ${if (sent) "已发送" else "未投屏忽略"}")
+    }
+
     /** 从蓝牙音乐回来、蓝牙断开了：叫手机在投屏里接着放。发的是「播放」，已经在放也不会变成暂停。用户又换走了音源就算了。 */
     fun playOn() {
         if (Route.ours && air?.mediaKey(Info.KEY_PLAY) == true) Logs.core("从蓝牙音乐回到投屏，叫手机接着放")
@@ -335,6 +348,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             sentAlbum = ""
             lyrics.join()
             astray = false
+            HomeBridge.setStreaming(true)
             // 曲目可能比这一步先到：改好以后再发一遍，仪表才会重画
             Meter.cast(true) { trackAgain() }
         }
@@ -399,6 +413,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             sentTitle = ""
             sentArtist = ""
             sentAlbum = ""
+            HomeBridge.setStreaming(false)
             // 先把名字和图标改回去再清，仪表才会用原来的重画。这中间又连上、已经有新曲目的话就不清了
             Meter.cast(false) { if (sentTitle.isNotEmpty()) trackAgain() else if (wrote) Car.sendTrack("", "", "", null) }
             if (Session.state == Session.CONNECTING) {
@@ -482,6 +497,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             val first = if (raw || words) title else lyrics.song
             val second = if (raw) artist else lyrics.artist
             val third = if (raw) album else if (words) lyrics.album.ifEmpty { lyrics.song } else lyrics.album
+            // 同步到爱趣听卡片与左侧大屏看板（即使歌名未变，也传递播放/暂停状态变化）
+            HomeBridge.onTrack(first, second, third, duration, elapsed, playing)
             // 播放进度每秒都会来一次，只有内容变了才发给仪表
             if (first == sentTitle && second == sentArtist && third == sentAlbum) return@post
             sentTitle = first
@@ -511,7 +528,13 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     override fun onCall(s: Iap2Session) {
         call = s.call
+        HomeBridge.onCall(s.call)
         Logs.core(if (s.call == Iap2Session.RINGING) "手机来电" else if (s.call == Iap2Session.IN_CALL) "手机通话中" else "手机没有电话了")
+    }
+
+    override fun onArtwork(id: Int, data: ByteArray) {
+        val copy = data.copyOf()
+        main.post { HomeBridge.onArtwork(id, copy) }
     }
 
     override fun onRoute(s: Iap2Session) {
@@ -522,6 +545,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         val maneuver = s.maneuver
         val distance = s.distance
         val road = s.road
+        main.post { HomeBridge.onRoute(on, maneuver, distance, road) }
         iap?.post { guide?.update(on, step, maneuver, distance, road) }
     }
 
